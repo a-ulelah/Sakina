@@ -101,19 +101,68 @@ public class Home extends Activity {
   changes.addAction(Intent.ACTION_PACKAGE_REPLACED);
   changes.addDataScheme("package");
   registerReceiver(packageReceiver,changes);
-  scan();build();
+  appsDirty=true;build();
 
  }
+ Health health;
+ SharedPreferences diagnostics(){return getSharedPreferences("diagnostics100",0);}
+ final Runnable expireMetrics=()->{
+  stopMetrics();
+  diagnostics().edit().remove("until").apply();
+ };
+ void stopMetrics(){
+  ui.removeCallbacks(expireMetrics);
+  if(health!=null){health.pause();health.close();health=null;}
+ }
+ void resumeMetrics(){
+  long now=System.currentTimeMillis(),left=diagnostics().getLong("until",0)-now;
+  if(left>0&&left<=86400000L&&active&&health==null){
+   health=new Health(this);health.resume();lastStats=0;
+   ui.postDelayed(expireMetrics,left);
+  }else if(left<=0||left>86400000L)expireMetrics.run();
+  worker.execute(()->{
+   File dir=getExternalFilesDir(null);
+   if(dir==null)return;
+   File[] logs=dir.listFiles((folder,name)->name.matches("stability(210|217|218|100-[0-9]+)[.]csv"));
+   if(logs!=null)for(File f:logs)if(now-f.lastModified()>7L*86400000L)f.delete();
+  });
+ }
+ void metricsDialog(){
+  boolean running=health!=null;
+  new AlertDialog.Builder(this).setTitle("مراقبة الأداء")
+   .setMessage(running?"المراقبة مفعّلة. يتوقف القياس تلقائيًا بعد ٢٤ ساعة من بدايته.":"تُحفظ إحصاءات الذاكرة والإطارات محليًا أثناء عرض الواجهة لمدة ٢٤ ساعة. تُحذف السجلات بعد أسبوع عند العودة للواجهة.")
+   .setPositiveButton(running?"إيقاف الآن":"تشغيل لمدة ٢٤ ساعة",(dialog,which)->{
+    if(running)expireMetrics.run();
+    else{
+     diagnostics().edit().clear().putLong("until",System.currentTimeMillis()+86400000L).apply();
+     resumeMetrics();
+     if(health!=null){health.sample();lastStats=SystemClock.elapsedRealtime();}
+    }
+   }).setNegativeButton("إلغاء",null).show();
+ }
+ final java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+ final android.util.LruCache<String,Bitmap> icons=new android.util.LruCache<String,Bitmap>(2097152){
+  protected int sizeOf(String key,Bitmap bitmap){return bitmap.getAllocationByteCount();}
+ };
+ volatile int generation;
  boolean appsDirty;
  final Runnable reloadApps=()->{
   if(!active||rail==null)return;
   appsDirty=false;
+  int ticket=++generation;
+  worker.execute(()->scan(ticket));
+ };
+ void applyScan(int ticket,ArrayList<String> list,Map<String,Intent> actions,Map<String,String> labels){
+  if(ticket!=generation||isDestroyed())return;
+  if(!active){appsDirty=true;return;}
+  boolean first=packages.isEmpty();
+  packages=list;targets=actions;titles=labels;
   View focused=rail.getFocusedChild();
   int position=focused==null?-1:rail.indexOfChild(focused);
   Object key=focused==null?null:focused.getTag();
-  scan();
   rail.removeAllViews();
   populateRail();
+  if(first&&!resting&&rail.getChildCount()>0)rail.getChildAt(0).requestFocus();
   if(position>=0&&!resting&&rail.getChildCount()>0){
    int index=packages.indexOf(key);
    rail.getChildAt(index>=0?index:Math.min(position,rail.getChildCount()-1)).requestFocus();
@@ -122,18 +171,20 @@ public class Home extends Activity {
  final BroadcastReceiver packageReceiver=new BroadcastReceiver(){
   public void onReceive(Context context,Intent intent){
    if(Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())&&intent.getBooleanExtra(Intent.EXTRA_REPLACING,false))return;
-   appsDirty=true;
+   generation++;icons.evictAll();appsDirty=true;
    ui.removeCallbacks(reloadApps);
    if(active)ui.postDelayed(reloadApps,400);
   }
  };
  @Override protected void onDestroy(){
   ui.removeCallbacks(reloadApps);
-  unregisterReceiver(packageReceiver);
+  generation++;worker.shutdownNow();stopMetrics();unregisterReceiver(packageReceiver);
   super.onDestroy();
  }
- void scan(){
-  packages.clear();titles.clear();targets.clear();
+ void scan(int ticket){
+  ArrayList<String> packages=new ArrayList<>();
+  Map<String,Intent> targets=new HashMap<>();
+  Map<String,String> titles=new HashMap<>();
   PackageManager pm=getPackageManager();
   for(String cat:new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER})
    for(ResolveInfo r:pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(cat),0)){
@@ -144,6 +195,30 @@ public class Home extends Activity {
   for(String k:p.getString("order","com.google.android.youtube.tv,com.netflix.ninja,net.mbc.shahidTV,com.nuvio.app,com.amazon.amazonvideo.livingroom,com.disney.disneyplus,com.android.vending").split(","))if(targets.containsKey(k)&&!packages.contains(k))packages.add(k);
   ArrayList<String> rest=new ArrayList<>(targets.keySet());Collections.sort(rest);
   for(String k:rest)if(!packages.contains(k))packages.add(k);
+  ui.post(()->applyScan(ticket,packages,targets,titles));
+ }
+ void bindIcon(ImageView view,String name,Intent intent){
+  Bitmap hit=icons.get(name);
+  if(hit!=null){view.setImageBitmap(hit);return;}
+  int ticket=generation,w=dp(58),h=dp(34);
+  worker.execute(()->{
+   try{
+    Bitmap bitmap=icons.get(name);
+    if(bitmap==null){
+     PackageManager pm=getPackageManager();
+     Drawable dr=pm.getActivityBanner(intent);
+     if(dr==null)dr=pm.getApplicationBanner(name);
+     if(dr==null)dr=pm.getApplicationIcon(name);
+     int x=Math.max(1,dr.getIntrinsicWidth()),y=Math.max(1,dr.getIntrinsicHeight());
+     float scale=Math.min((float)w/x,(float)h/y);
+     bitmap=Bitmap.createBitmap(Math.max(1,Math.round(x*scale)),Math.max(1,Math.round(y*scale)),Bitmap.Config.ARGB_8888);
+     dr.setBounds(0,0,bitmap.getWidth(),bitmap.getHeight());dr.draw(new Canvas(bitmap));bitmap.prepareToDraw();
+     if(ticket==generation)icons.put(name,bitmap);
+    }
+    Bitmap result=bitmap;
+    ui.post(()->{if(ticket==generation&&view.isAttachedToWindow())view.setImageBitmap(result);});
+   }catch(Exception missing){log(missing);}
+  });
  }
  void open(String k){try{startActivity(targets.get(k));}catch(Exception e){toast("تعذر تشغيل التطبيق");}}
  Drawable railSurface(int fill,int border,int weight){
@@ -193,14 +268,7 @@ public class Home extends Activity {
    cell.setBackground(states);
    ImageView art=new ImageView(this);art.setScaleType(ImageView.ScaleType.FIT_CENTER);
    String artwork=k;
-   try{
-    Drawable dr=pm.getActivityBanner(targets.get(artwork));
-    if(dr==null)dr=pm.getApplicationBanner(artwork);
-    if(dr==null)dr=pm.getApplicationIcon(artwork);
-    art.setImageDrawable(dr);
-   }catch(PackageManager.NameNotFoundException missing){
-    try{art.setImageDrawable(pm.getApplicationIcon(k));}catch(PackageManager.NameNotFoundException ignored){}
-   }
+   bindIcon(art,artwork,targets.get(artwork));
    add(cell,art,58,34,0,3);
    TextView label=text(titles.get(k),12,white);
    label.setMaxLines(2);label.setIncludeFontPadding(true);
@@ -294,7 +362,7 @@ public class Home extends Activity {
  static String two(int x){return x<10?"0"+x:""+x;}
  final Runnable redraw=this::update;
  void queueUpdate(){
-  ui.removeCallbacks(redraw);if(active)ui.postDelayed(redraw,350);
+  ui.removeCallbacks(redraw);if(active)ui.postDelayed(redraw,650);
  }
  void update(){
   ui.removeCallbacks(redraw);
@@ -306,7 +374,10 @@ public class Home extends Activity {
   set(clock,time);set(dates,days[date.getDayOfWeek().getValue()-1]+"   "+date.getDayOfMonth()+"/"+date.getMonthValue()+"/"+date.getYear()+"    ·    "+day+" "+months[month-1]+" "+hd.get(ChronoField.YEAR)+" هـ");
   String wk="w"+opt("city");
   set(weather,cities[opt("city")]+(on("weather")?"  ·  "+data.values(wk)+(data.age(wk)>40&&data.p.contains(wk)?"  (قديم)":""):""));
-  if(lastNet==0||SystemClock.elapsedRealtime()-lastNet>=30000){lastNet=SystemClock.elapsedRealtime();set(net,on("signal")?data.net():"");}
+  if(lastNet==0||SystemClock.elapsedRealtime()-lastNet>=30000){lastNet=SystemClock.elapsedRealtime();if(!on("signal"))set(net,"");else{
+   TextView label=net;
+   worker.execute(()->{try{String info=data.net();ui.post(()->{if(active&&label==net&&on("signal"))set(net,info);});}catch(Exception e){log(e);}});
+  }}
   int[] times=data.times(date);int n=-1,left=-1,stage=5;
   if(times!=null){
    for(int i=0;i<6;i++){
@@ -388,9 +459,10 @@ public class Home extends Activity {
   if(!active)return;
   long now=SystemClock.elapsedRealtime();
   if(lastRefresh==0||now-lastRefresh>=300000||(System.currentTimeMillis()/60000!=slot&&!date().toString().equals(lastDate))){lastDate=date().toString();lastRefresh=now;data.refresh();}
-  if((now-lastStats>=60000||lastStats==0)&&System.currentTimeMillis()-p.getLong("start211",System.currentTimeMillis())<=86400000L){lastStats=now;new Thread(Home.this::sample,"Health").start();}
+  if(health!=null&&(lastStats==0||now-lastStats>=60000)){lastStats=now;health.sample();}
   if(!resting&&opt("timeout")>0&&hasWindowFocus()&&now-idle>delay[opt("timeout")]*1000L)saveScreen();
-  fastUpdate();
+  if(now-idle>180||slot<0)fastUpdate();
+  else {ui.postDelayed(this,200);return;}
   int interval=on("eco")&&!closeToPrayer()?5000:1000;
   ui.postDelayed(this,interval-System.currentTimeMillis()%interval+12);
  }};
@@ -407,6 +479,7 @@ public class Home extends Activity {
  boolean consume;
  public boolean dispatchKeyEvent(KeyEvent e){
   idle=SystemClock.elapsedRealtime();
+  if(health!=null&&e.getAction()==0&&e.getKeyCode()>=19&&e.getKeyCode()<=22)health.nav();
   if(resting||consume){wake();consume=e.getAction()!=KeyEvent.ACTION_UP;return true;}
   if(e.getKeyCode()==82&&e.getAction()==0){settings();return true;}
   if(e.getAction()==KeyEvent.ACTION_DOWN&&rail!=null&&rail.hasFocus()&&gridKey(e.getKeyCode()))return true;
@@ -416,32 +489,24 @@ public class Home extends Activity {
  protected void onNewIntent(Intent i){super.onNewIntent(i);wake();if(rail.getChildCount()>0)rail.getChildAt(0).requestFocus();}
  void pausePanels(){
   for(Shelf s:new Shelf[]{qs,hs}){
-   s.t.removeCallbacks(s);
+   s.ticket++;s.t.removeCallbacks(s);
    Object tag=s.t.getTag(0x7f090072);
    if(tag instanceof Pages)s.t.removeCallbacks((Pages)tag);
   }
  }
  void resumePanels(){
-  for(Shelf s:new Shelf[]{qs,hs}){s.t.removeCallbacks(s);
+  for(Shelf s:new Shelf[]{qs,hs}){s.ticket++;s.t.removeCallbacks(s);
    Object tag=s.t.getTag(0x7f090072);
    if(tag instanceof Pages){
     Pages pages=(Pages)tag;
     s.t.removeCallbacks(pages);
     if(pages.i<pages.parts.size()||pages.parts.isEmpty())s.t.postDelayed(pages,pages.i==0?0:11500);
    }
-   if(s.book==null)s.t.post(s);else s.t.postDelayed(s,12000);}
+   s.t.postDelayed(s,(s.book==null?0:12000)+(s.q?0:650));}
  }
- protected void onResume(){super.onResume();active=true;if(appsDirty){ui.removeCallbacks(reloadApps);reloadApps.run();}wake();ui.removeCallbacks(tick);slot=-1;tick.run();resumePanels();
+ protected void onResume(){super.onResume();active=true;resumeMetrics();if(appsDirty){ui.removeCallbacks(reloadApps);reloadApps.run();}wake();ui.removeCallbacks(tick);slot=-1;tick.run();resumePanels();
  }
- protected void onPause(){active=false;ui.removeCallbacks(redraw);pausePanels();ui.removeCallbacks(tick);stop();if(remote!=null)remote.close();super.onPause();}
- void sample(){
-  long now=System.currentTimeMillis(),start=p.getLong("start211",now);
-  if(now-start>86400000L)return;
-  int heap=(int)((Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory())/1048576);
-  int count=p.getInt("samples211",0)+1;
-  p.edit().putLong("start211",start).putInt("samples211",count).putInt("peak211",Math.max(heap,p.getInt("peak211",0))).apply();
-  try(PrintWriter w=new PrintWriter(new FileOutputStream(new File(getExternalFilesDir(null),"stability210.csv"),true))){w.println(now+","+heap+","+android.os.Debug.getPss()+","+android.os.Process.myPid());}catch(Exception e){log(e);}
- }
+ protected void onPause(){stopMetrics();active=false;ui.removeCallbacks(redraw);pausePanels();ui.removeCallbacks(tick);stop();if(remote!=null)remote.close();super.onPause();}
  static CharSequence colored(String value){
   android.text.SpannableString result=new android.text.SpannableString(value);
   for(int i=0;i<value.length();i++){
@@ -456,15 +521,15 @@ public class Home extends Activity {
  void details(){
   String s=data.net()+"   ·   مواقيت محفوظة "+data.daysReady()+" يومًا\n";
   for(String k:markets)if(on(k))s+=(data.p.contains(k)?data.values(k):k+" —")+"\nوقت الجلب   "+data.fresh(k)+"\n";
-  s+="الطقس   "+data.fresh("w"+opt("city"))+"\nالمواقيت   AlAdhan · أم القرى\nالذهب تقديري من العقود الآجلة دون مصنعية · الدولار 3.75 ر.س\nالتغير عن الإغلاق السابق · الأسعار قد تتأخر · Yahoo Finance\nالمراقبة أثناء العرض   "+p.getInt("samples211",0)+" عينة   ·   ذروة ذاكرة Java "+p.getInt("peak211",0)+" MB";
+  s+="الطقس   "+data.fresh("w"+opt("city"))+"\nالمواقيت   AlAdhan · أم القرى\nالذهب تقديري من العقود الآجلة دون مصنعية · الدولار 3.75 ر.س\nالتغير عن الإغلاق السابق · الأسعار قد تتأخر · Yahoo Finance\nمراقبة الأداء   "+(health==null?"متوقفة":"مفعّلة");
   new AlertDialog.Builder(this).setTitle("حالة البيانات").setMessage(colored(s)).setPositiveButton("إغلاق",null).show();
  }
  interface Pick{void pick(int i);}
  void choose(String title,String[] list,Pick act){new AlertDialog.Builder(this).setTitle(title).setItems(list,(d,i)->act.pick(i)).show();}
- void allApps(){reloadApps.run();String[] list=new String[packages.size()];int n=0;for(String k:packages)list[n++]=titles.get(k);choose("التطبيقات",list,i->open(packages.get(i)));}
+ void allApps(){ArrayList<String> packages=new ArrayList<>(this.packages);String[] list=new String[packages.size()];int n=0;for(String k:packages)list[n++]=titles.get(k);choose("التطبيقات",list,i->open(packages.get(i)));}
  void option(String name,String k,String[] list){choose(name,list,i->{p.edit().putInt(k,i).apply();build();});}
  void settings(){
-  String[] list={"المدينة   ·   "+cities[opt("city")],"المظهر   ·   "+themes[opt("theme")],"حجم النص   ·   "+sizes[opt("size")],"تخصيص البطاقات والطاقة","شاشة الخمول   ·   "+timeout[opt("timeout")],"معاينة شاشة الخمول","القارئ   ·   "+readers[opt("reader")],"الأذان أثناء عرض الواجهة","هدف الورد   ·   "+opt("goal"),"المكتبة والمفضلة","ترتيب التطبيقات","حالة البيانات والأداء","نسخ الإعدادات واستعادتها","إعدادات الجهاز","عن سَكينة"};
+  String[] list={"المدينة   ·   "+cities[opt("city")],"المظهر   ·   "+themes[opt("theme")],"حجم النص   ·   "+sizes[opt("size")],"تخصيص البطاقات والطاقة","شاشة الخمول   ·   "+timeout[opt("timeout")],"معاينة شاشة الخمول","القارئ   ·   "+readers[opt("reader")],"الأذان أثناء عرض الواجهة","هدف الورد   ·   "+opt("goal"),"المكتبة والمفضلة","ترتيب التطبيقات","حالة البيانات والأداء","نسخ الإعدادات واستعادتها","إعدادات الجهاز","عن سَكينة","مراقبة الأداء   ·   "+(health==null?"متوقفة":"مفعّلة")};
   choose("سَكينة   /   الإعدادات",list,i->{
    switch(i){
     case 0:option("المدينة","city",cities);break;
@@ -488,7 +553,8 @@ public class Home extends Activity {
     case 11:details();break;
     case 12:choose("نسخة داخل هذا الجهاز",new String[]{"حفظ نسخة","استعادة النسخة"},this::backup);break;
     case 13:startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS));break;
-    case 14:new AlertDialog.Builder(this).setTitle("سَكينة   1.0.0").setMessage("القرآن   ·   حفص الإصدار 22   ·   التفسير الميسّر عبر AlQuran Cloud\nالصحيحان   ·   Hadith API\nالأذكار   ·   حصن المسلم\nالمواقيت   ·   أم القرى عبر AlAdhan\nالطقس   ·   Open-Meteo\n\nثبّت التحديثات الموقعة بالمفتاح نفسه للحفاظ على إعداداتك.").setPositiveButton("إغلاق",null).show();
+    case 15:metricsDialog();break;
+    case 14:new AlertDialog.Builder(this).setTitle("سَكينة   1.0.1").setMessage("القرآن   ·   حفص الإصدار 22   ·   التفسير الميسّر عبر AlQuran Cloud\nالصحيحان   ·   Hadith API\nالأذكار   ·   حصن المسلم\nالمواقيت   ·   أم القرى عبر AlAdhan\nالطقس   ·   Open-Meteo\n\nثبّت التحديثات الموقعة بالمفتاح نفسه للحفاظ على إعداداتك.").setPositiveButton("إغلاق",null).show();
    }
   });
  }

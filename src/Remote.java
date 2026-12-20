@@ -97,7 +97,7 @@ final class Remote {
   byte[] bytes=result.getBytes("UTF-8");
   OutputStream out=s.getOutputStream();
   out.write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'\r\nConnection: close\r\nContent-Length: "+bytes.length+"\r\n\r\n").getBytes("US-ASCII"));out.write(bytes);out.flush();
-  if(ok){final int op=backup;closed=true;h.runOnUiThread(()->{close();if(op!=0)h.backup(op-1);h.scan();h.build();});}else if(attempts>=5){closed=true;h.runOnUiThread(this::close);}
+  if(ok){final int op=backup;closed=true;h.runOnUiThread(()->{close();if(op!=0)h.backup(op-1);h.build();h.appsDirty=true;h.reloadApps.run();});}else if(attempts>=5){closed=true;h.runOnUiThread(this::close);}
  }
 }
 

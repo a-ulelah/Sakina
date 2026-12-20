@@ -14,7 +14,7 @@ public class Shelf implements Runnable,View.OnClickListener,View.OnLongClickList
  final boolean q;
  final Context c;
  final SharedPreferences prefs;
- String book;int pos;boolean showing;
+ int ticket; String book;int pos;boolean showing;
  static final String[] groups={"q","b","m","h","zhisn","z1","z25","z28","z29"};
  static final String[] names={"القرآن الكريم والتفسير الميسّر","صحيح البخاري","صحيح مسلم","مختارات الصحيحين","أذكار الصباح والمساء","أذكار الاستيقاظ","أذكار بعد الصلاة","أذكار النوم","الدعاء إذا تقلّبت ليلًا"};
  public static void bind(TextView t){
@@ -107,6 +107,15 @@ public class Shelf implements Runnable,View.OnClickListener,View.OnLongClickList
   try{
    Object old=t.getTag(0x7f090072);
    if(old instanceof Pages && ((Pages)old).i<((Pages)old).parts.size()){t.postDelayed(this,12000);return;}
+   Home home=(Home)c;
+   int w=t.getWidth()-t.getCompoundPaddingLeft()-t.getCompoundPaddingRight();
+   int h=t.getHeight()-t.getPaddingTop()-t.getPaddingBottom();
+   if(w<=0||h<=0){t.postDelayed(this,100);return;}
+   int id=++ticket,min=home.dp((q?14:13)+home.opt("size")),max=home.dp((q?20:16)+home.opt("size")),margin=home.dp(10);
+   android.text.TextPaint paint=new android.text.TextPaint(t.getPaint());
+   home.worker.execute(()->{
+    try{
+   String book;int pos;
    if(q){book="q";if(prefs.getBoolean("all",false)){pos=prefs.getInt("order",0)%size("q");prefs.edit().putInt("order",pos+1).apply();}else pos=read("p",next("p")).getInt(0);}
    else{
     int hr=Calendar.getInstance(TimeZone.getTimeZone("Asia/Riyadh")).get(Calendar.HOUR_OF_DAY);
@@ -115,15 +124,25 @@ public class Shelf implements Runnable,View.OnClickListener,View.OnLongClickList
     pos=next(book);
    }
    JSONArray row=read(book,pos);
-   if(q)((Home)c).verse=bodyText(row);
-   header.setText(q?"قال الله تعالى":book.equals("h")?"الحديث النبوي الشريف":row.getString(2));
-   source.setText(row.getString(0));
+   String title=q?"قال الله تعالى":book.equals("h")?"الحديث النبوي الشريف":row.getString(2);
    String body=row.getString(1);
-   Pages.show(t,q?"﴿ "+body+" ﴾":body);
-   Pages pages=(Pages)t.getTag(0x7f090072);
-   int wait=Math.max(17000,pages.parts.size()*11500);
-   android.util.Log.i("ShelfLocal",book+" "+pos+" pages="+pages.parts.size()+" ms="+wait);
-   t.postDelayed(this,wait);
+   Pages pages=new Pages(t,(q?"﴿ "+body+" ﴾":body).replaceAll("(?i)<br */?>"," ").replace("&nbsp;"," ").trim());
+   pages.prepare(paint,w,h,min,max,margin);
+   String ref=row.getString(0);
+   home.ui.post(()->{
+    if(ticket!=id||!home.active||!t.isAttachedToWindow()||home.resting)return;
+    if(!t.hasWindowFocus()||showing){t.postDelayed(this,1200);return;}
+    this.book=book;this.pos=pos;
+    if(q)home.verse=body;
+    home.set(header,title);home.set(source,ref);
+    pages.display();
+    t.postDelayed(this,Math.max(17000,pages.parts.size()*11500));
+   });
+    }catch(Exception e){
+     android.util.Log.e("ShelfLocal","prepare",e);
+     home.ui.post(()->{if(id==ticket&&home.active&&t.isAttachedToWindow())t.postDelayed(this,10000);});
+    }
+   });
   }catch(Exception e){android.util.Log.e("ShelfLocal","read",e);t.postDelayed(this,10000);}
  }
  String bodyText(JSONArray row)throws Exception{return row.getString(1);}
@@ -133,7 +152,7 @@ public class Shelf implements Runnable,View.OnClickListener,View.OnLongClickList
  void menu(){
  if(preview(c)){
   String[] labels={"آيات","أحاديث","أذكار"};
-  new AlertDialog.Builder(c).setTitle("مختارات المعاينة").setItems(labels,(d,i)->{
+  new AlertDialog.Builder(c).setTitle("مختارات سَكينة").setItems(labels,(d,i)->{
    String[][] items=i==0?verses:i==1?sayings:remembrance;
    StringBuilder text=new StringBuilder();
    for(String[] r:items)text.append(r[1]).append(" — ").append(r[0]).append("\n\n");

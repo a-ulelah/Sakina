@@ -8,7 +8,7 @@ assert 'classes.dex' in apk.namelist()
 if 'assets/shelf/q.bin' not in apk.namelist():
     assert not any(n.startswith('assets/shelf/') for n in apk.namelist())
     assert b'sa/sakina/home/Home;' in apk.read('classes.dex')
-    print('Preview APK OK (no external library)')
+    print('Public APK OK (no external library)')
     raise SystemExit(0)
 def read(k):
     name='assets/shelf/'+k+'.bin'
