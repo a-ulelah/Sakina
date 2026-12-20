@@ -36,7 +36,41 @@ public class Shelf implements Runnable,View.OnClickListener,View.OnLongClickList
  public void onViewAttachedToWindow(View v){t.removeCallbacks(this);t.post(this);}
  public void onViewDetachedFromWindow(View v){t.removeCallbacks(this);Object o=t.getTag(0x7f090072);if(o instanceof Pages)t.removeCallbacks((Pages)o);}
  JSONArray read(String k,int n)throws Exception{return entry(c,k,n);}
+ static Boolean limited;
+ static synchronized boolean preview(Context c){
+  if(limited==null){
+   try(AssetFileDescriptor fd=c.getAssets().openFd("shelf/q.bin")){ limited=false; }
+   catch(IOException absent){limited=true;}
+  }
+  return limited;
+ }
+ static final String[][] verses={
+  {"الإخلاص ١","قُلْ هُوَ اللَّهُ أَحَدٌ"},
+  {"الإخلاص ٢","اللَّهُ الصَّمَدُ"},
+  {"الإخلاص ٣","لَمْ يَلِدْ وَلَمْ يُولَدْ"},
+  {"الإخلاص ٤","وَلَمْ يَكُنْ لَهُ كُفُوًا أَحَدٌ"},
+  {"الشرح ٥","فَإِنَّ مَعَ الْعُسْرِ يُسْرًا"},
+  {"الشرح ٦","إِنَّ مَعَ الْعُسْرِ يُسْرًا"}
+ };
+ static final String[][] sayings={
+  {"من حديث في صحيح مسلم ٥٥","الدِّينُ النَّصِيحَةُ"},
+  {"من حديث في صحيح البخاري ٦٠١٨","مَن كَانَ يُؤْمِنُ بِاللَّهِ وَالْيَوْمِ الآخِرِ فَلْيَقُلْ خَيْرًا أَوْ لِيَصْمُتْ"}
+ };
+ static final String[][] remembrance={
+  {"تسبيح","سُبْحَانَ اللَّهِ","ذِكر"},
+  {"تحميد","الْحَمْدُ لِلَّهِ","ذِكر"},
+  {"تكبير","اللَّهُ أَكْبَرُ","ذِكر"}
+ };
  static JSONArray entry(Context c,String k,int n)throws Exception{
+  if(preview(c)){
+   String[][] rows=("q".equals(k)||"p".equals(k))?verses:"h".equals(k)?sayings:remembrance;
+   if(n<0)return new JSONArray().put(rows.length);
+   if(n>=rows.length)throw new IOException("range");
+   if("p".equals(k))return new JSONArray().put(n);
+   JSONArray row=new JSONArray();
+   for(String field:rows[n])row.put(field);
+   return row;
+  }
   try(AssetFileDescriptor fd=c.getAssets().openFd("shelf/"+k+".bin"); FileInputStream in=new FileInputStream(fd.getFileDescriptor())){
    java.nio.channels.FileChannel ch=in.getChannel();
    long off=fd.getStartOffset();ch.position(off);
@@ -93,10 +127,20 @@ public class Shelf implements Runnable,View.OnClickListener,View.OnLongClickList
   }catch(Exception e){android.util.Log.e("ShelfLocal","read",e);t.postDelayed(this,10000);}
  }
  String bodyText(JSONArray row)throws Exception{return row.getString(1);}
- public void onClick(View v){if(book!=null)detail(book,pos);else menu();}
+ public void onClick(View v){if(preview(c))menu();else if(book!=null)detail(book,pos);else menu();}
  public boolean onLongClick(View v){menu();return true;}
  void error(Exception e){android.util.Log.e("ShelfLocal","reader",e);Toast.makeText(c,"تعذّر فتح النص",0).show();}
  void menu(){
+ if(preview(c)){
+  String[] labels={"آيات","أحاديث","أذكار"};
+  new AlertDialog.Builder(c).setTitle("مختارات المعاينة").setItems(labels,(d,i)->{
+   String[][] items=i==0?verses:i==1?sayings:remembrance;
+   StringBuilder text=new StringBuilder();
+   for(String[] r:items)text.append(r[1]).append(" — ").append(r[0]).append("\n\n");
+   new AlertDialog.Builder(c).setTitle(labels[i]).setMessage(text.toString()).setPositiveButton("عودة",null).show();
+  }).show();
+  return;
+ }
  String[] list={"تصفّح المكتبة","المفضلة","متابعة الورد اليومي","سورة الكهف","خيارات العرض"};
  new AlertDialog.Builder(c).setTitle("مكتبتي").setItems(list,(d,i)->{
    if(i==1)favorites();else if(i==2)detail("q",prefs.getInt("bookmark",0));else if(i==3)detail("q",2140);else books();

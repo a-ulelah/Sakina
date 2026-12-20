@@ -46,7 +46,10 @@ public class Home extends Activity {
  Style style;
  static Typeface uthman;
  static synchronized Typeface quranFace(android.content.Context c){
-  if(uthman==null)uthman=Typeface.createFromAsset(c.getAssets(),"Hafs.ttf");
+  if(uthman==null){
+   try{uthman=Typeface.createFromAsset(c.getAssets(),"Hafs.ttf");}
+   catch(RuntimeException missing){uthman=Typeface.DEFAULT;}
+  }
   return uthman;
  }
  String verse="",nextLine="",lastDate="";
@@ -190,8 +193,6 @@ public class Home extends Activity {
    cell.setBackground(states);
    ImageView art=new ImageView(this);art.setScaleType(ImageView.ScaleType.FIT_CENTER);
    String artwork=k;
-   if(k.equals("io.gh.reisxd.tizentube.cobalt")&&targets.containsKey("com.google.android.youtube.tv"))
-    artwork="com.google.android.youtube.tv";
    try{
     Drawable dr=pm.getActivityBanner(targets.get(artwork));
     if(dr==null)dr=pm.getApplicationBanner(artwork);
@@ -372,7 +373,7 @@ public class Home extends Activity {
     try{org.json.JSONArray row;
      ((Hills)rest.getBackground()).scene(min/2);
      if(manualPreview){
-      org.json.JSONArray sample=Shelf.entry(this,"q",2149);
+      org.json.JSONArray sample=Shelf.entry(this,"q",Shelf.preview(this)?0:2149);
       row=new org.json.JSONArray().put(sample.getString(0)).put("﴿ "+sample.getString(1)+" ﴾").put(true);
       manualPreview=false;
      }else row=Quiet.content(this,min+date.getDayOfYear()*1440);restVerse.setTypeface(row.optBoolean(2)?quranFace(this):face);set(restVerse,row.getString(1));set(restSource,row.getString(0));

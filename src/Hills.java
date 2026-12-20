@@ -14,7 +14,7 @@ final class Hills extends Drawable {
  void load(int id){
   if(selected==id)return;
   selected=id;
-  if(id<0){photo=null;return;}
+  if(id<0||Shelf.preview(context)){photo=null;return;}
   new Thread(()->{
    try(java.io.InputStream stream=context.getAssets().open("scene"+id+".jpg")){
     BitmapFactory.Options opts=new BitmapFactory.Options();opts.inPreferredConfig=Bitmap.Config.RGB_565;opts.inMutable=true;
